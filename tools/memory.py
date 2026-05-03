@@ -7,6 +7,9 @@ from pathlib import Path
 
 MEMORY_FILE = Path(__file__).parent.parent / "buddy_memory.md"
 LEGACY_JSON_FILE = Path(__file__).parent.parent / "buddy_memory.json"
+IDENTITY_FILE = Path(__file__).parent.parent / "identity.md"
+LEGACY_IDENTITY_FILE = Path(__file__).parent.parent / "indenty.md"
+CODING_GUIDELINES_FILE = Path(__file__).parent.parent / "coding_guidelines.md"
 
 _TEMPLATE = """# Buddy Memory
 
@@ -26,19 +29,28 @@ Do not dump transient chat logs here.
 - Prefer Socratic nudges, concise framing, and project-aware guidance.
 - Vault is for Saketh's tech knowledge, notes, and reading context.
 - Sanskrit shloka personal grounding should come from the shloka repo, not the vault.
+- In OneNote, bold indented text after a normal paragraph usually means an answer/status came back.
+- In OneNote, a normal note line with no bold/status answer underneath is an open end.
+- In OneNote, explicit words like done/completed/sent/resolved close an item; continued/open/follow-up means Buddy should ask about it.
 
 ## Active Projects
 
 - Buddy: local AI companion in the terminal with companion modes, memory, and selective context injection.
+- Jarvis: personal intelligence layer with daemon briefs, goals, memory, and FactoryMind alert context.
+- FactoryMind: predictive maintenance IoT agent project; current thread is Phase 2 real fault data validation and hardware readiness.
+- SakethVault: local markdown knowledge base used for selective personal/project context.
 
 ## Recent Achievements
 
 - Interactive Buddy session mode uses `/api/chat` with bounded history.
+- Buddy session awareness reads recent journal entries, Jarvis state, and context-sensitive Sanskrit grounding.
 
 ## Open Threads
 
 - Improve Buddy's durable memory and context routing.
 - Wire Sanskrit shloka personal context from the shloka repo profile data.
+- Make Buddy proactive without becoming noisy: one short startup nudge, then drop it.
+- Make OneNote follow-up detection respect Saketh's note conventions: bold/indented answer blocks and explicit continued/open markers.
 
 ## Session Notes
 
@@ -49,6 +61,22 @@ _CONTEXT_HEADINGS = (
     "Active Projects",
     "Recent Achievements",
     "Open Threads",
+)
+
+_PENDING_FILE = Path.home() / ".buddy" / "memory_candidates.json"
+_PROMOTION_KEYWORDS = (
+    "remember",
+    "keep in mind",
+    "important",
+    "going forward",
+    "from now on",
+    "preference",
+    "i prefer",
+    "my goal",
+    "open loop",
+    "thread",
+    "project",
+    "working on",
 )
 
 _DEFAULT_STATE = {
@@ -125,6 +153,20 @@ def load_text() -> str:
     return MEMORY_FILE.read_text(encoding="utf-8")
 
 
+def load_identity_text() -> str:
+    if IDENTITY_FILE.exists():
+        return IDENTITY_FILE.read_text(encoding="utf-8").strip()
+    if LEGACY_IDENTITY_FILE.exists():
+        return LEGACY_IDENTITY_FILE.read_text(encoding="utf-8").strip()
+    return ""
+
+
+def load_coding_guidelines_text() -> str:
+    if not CODING_GUIDELINES_FILE.exists():
+        return ""
+    return CODING_GUIDELINES_FILE.read_text(encoding="utf-8").strip()
+
+
 def remember(note: str) -> str:
     _ensure_memory_file()
     timestamp = datetime.now().isoformat(timespec="seconds")
@@ -142,6 +184,67 @@ def remember(note: str) -> str:
     return f"Got it. Remembered: {note}"
 
 
+def suggest_from_session(prompts: list[str], max_items: int = 5) -> list[str]:
+    """Extract durable-memory candidates from a session without auto-promoting them."""
+    candidates: list[str] = []
+    for prompt in prompts:
+        text = " ".join(prompt.strip().split())
+        if not text or len(text) < 20:
+            continue
+        low = text.lower()
+        if any(k in low for k in _PROMOTION_KEYWORDS):
+            candidates.append(_candidate_text(text))
+    return _dedupe(candidates)[:max_items]
+
+
+def queue_candidates(candidates: list[str], source: str = "session") -> None:
+    if not candidates:
+        return
+    try:
+        _PENDING_FILE.parent.mkdir(parents=True, exist_ok=True)
+        existing = pending_candidates(raw=True)
+        seen = {item.get("text", "") for item in existing}
+        now = datetime.now().isoformat(timespec="seconds")
+        for candidate in candidates:
+            if candidate not in seen:
+                existing.append({"text": candidate, "source": source, "ts": now})
+                seen.add(candidate)
+        _PENDING_FILE.write_text(json.dumps(existing[-50:], indent=2), encoding="utf-8")
+    except Exception:
+        return
+
+
+def pending_candidates(raw: bool = False):
+    try:
+        data = json.loads(_PENDING_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        data = []
+    if not isinstance(data, list):
+        data = []
+    if raw:
+        return [item for item in data if isinstance(item, dict)]
+    if not data:
+        return "No pending memory candidates."
+    lines = ["Pending memory candidates:"]
+    for idx, item in enumerate(data, 1):
+        text = item.get("text", "") if isinstance(item, dict) else str(item)
+        lines.append(f"  {idx}. {text}")
+    return "\n".join(lines)
+
+
+def approve_candidate(index: int) -> str:
+    items = pending_candidates(raw=True)
+    if index < 1 or index > len(items):
+        return f"No pending memory candidate #{index}."
+    item = items.pop(index - 1)
+    try:
+        _PENDING_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _PENDING_FILE.write_text(json.dumps(items, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+    return remember(item.get("text", ""))
+
+
 def recap() -> str:
     notes = _extract_session_notes(load_text())
     if not notes:
@@ -153,6 +256,11 @@ def recap() -> str:
 def as_context_string() -> str:
     text = load_text()
     chunks: list[str] = []
+    identity = load_identity_text()
+
+    if identity:
+        compact_identity = " ".join(line.strip() for line in identity.splitlines() if line.strip())
+        chunks.append("Identity context: " + compact_identity)
 
     for heading in _CONTEXT_HEADINGS:
         section = _extract_section(text, heading)
@@ -168,3 +276,21 @@ def as_context_string() -> str:
         return "No stored context yet."
 
     return "\n".join(chunks)
+
+
+def _candidate_text(text: str) -> str:
+    text = re.sub(r"^(remember|keep in mind)\s+(that\s+)?", "", text, flags=re.I).strip()
+    if len(text) > 240:
+        text = text[:237].rstrip() + "..."
+    return text
+
+
+def _dedupe(items: list[str]) -> list[str]:
+    out = []
+    seen = set()
+    for item in items:
+        key = item.lower()
+        if key not in seen:
+            out.append(item)
+            seen.add(key)
+    return out

@@ -7,14 +7,14 @@ Uses the ▀ half-block trick:
   → each terminal character represents a 1×2 pixel block
   → double the vertical resolution of plain block art
 
-Sprites downloaded from PokéAPI and cached in ~/.buddy/sprites/.
+Sprites downloaded from PokéAPI and cached in ~/.buddy/sprites-home/.
 """
 import urllib.request
 from pathlib import Path
 from typing import Optional
 
-SPRITE_BASE = "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon"
-CACHE_DIR   = Path.home() / ".buddy" / "sprites"
+SPRITE_BASE = "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/home"
+CACHE_DIR   = Path.home() / ".buddy" / "sprites-home"
 
 RST = "\033[0m"
 
@@ -27,7 +27,10 @@ def sprite_id(number: str) -> int:
 
 def _fetch(number: str) -> Optional[Path]:
     sid  = sprite_id(number)
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        return None
     path = CACHE_DIR / f"{sid}.png"
     if not path.exists():
         try:
@@ -56,10 +59,12 @@ def render(number: str, width: int = 22) -> Optional[str]:
     try:
         from PIL import Image
         img = Image.open(path).convert("RGBA")
+        img = _portrait_crop(img, Image)
 
         # Resize to width × (width) pixels; the ▀ trick halves line count
         px_h = width      # pixels tall before ▀ compression
-        img  = img.resize((width, px_h), Image.NEAREST)
+        resample = getattr(Image, "Resampling", Image).LANCZOS
+        img  = img.resize((width, px_h), resample)
 
         lines = []
         for y in range(0, px_h, 2):
@@ -84,6 +89,26 @@ def render(number: str, width: int = 22) -> Optional[str]:
 
     except Exception:
         return None
+
+
+def _portrait_crop(img, image_module):
+    """Crop transparent padding and bias toward the face/upper body for icon use."""
+    alpha = img.getchannel("A")
+    bbox = alpha.getbbox()
+    if not bbox:
+        return img
+
+    cropped = img.crop(bbox)
+    w, h = cropped.size
+    portrait_h = min(h, max(w, int(h * 0.72)))
+    cropped = cropped.crop((0, 0, w, portrait_h))
+
+    side = max(cropped.size)
+    square = image_module.new("RGBA", (side, side), (0, 0, 0, 0))
+    x = (side - cropped.width) // 2
+    y = max(0, (side - cropped.height) // 3)
+    square.paste(cropped, (x, y), cropped)
+    return square
 
 
 def prefetch_all(companions: dict) -> None:
